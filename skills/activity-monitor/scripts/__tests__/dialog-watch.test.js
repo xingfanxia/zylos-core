@@ -459,4 +459,5 @@ it('a background agent\'s prompt (CLI 2.1.354) is cancelled after 60 s and the n
   assert.equal(h.notices.length, 1);
   assert.match(h.notices[0].text, /^a tool call of your background agent was declined/);
   assert.match(formatDeclinedNotice({ title: 'Bash command' }), /^your last tool call was declined\./);
+  assert.match(formatDeclinedNotice({ title: detectModal(fx.AGENT_CLIPPED_PROMPT).text }), /^a long command, yours or a background agent's, was declined/);
 });

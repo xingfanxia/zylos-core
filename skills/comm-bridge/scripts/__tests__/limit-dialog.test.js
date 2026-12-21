@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  CLIPPED_TITLE,
   classifyLimitDialog,
   detectModal,
   findPromptY,
@@ -225,6 +226,12 @@ describe('CLI 2.1.354 permission prompts', () => {
     assert.equal(modal.kind, 'permission');
     assert.equal(modal.text, 'Bash command · from the general-purpose agent');
     assert.match(modal.notice, /^Dangerous rm operation on '\.\.\/out\/\*'/);
+  });
+
+  it('a prompt taller than the screen is found without its title; the same rows without the clip row are not', () => {
+    const modal = detectModal(fx.AGENT_CLIPPED_PROMPT);
+    assert.deepEqual(withoutId(modal), { kind: 'permission', text: CLIPPED_TITLE, notice: fx.DANGEROUS_RM_NOTICE });
+    assert.notEqual(detectModal(fx.AGENT_CLIPPED_PROMPT.replace(/^.*more lines$/m, ''))?.kind, 'permission');
   });
 
   it('a last row that only mentions the keys is not the guide', () => {

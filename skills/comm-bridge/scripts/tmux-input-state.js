@@ -177,7 +177,8 @@ function limitKind({ title, options }, rows) {
 //   - above that only indented rows, blank rows and the dashed rules (`╌`)
 //     with which CLI 2.1.326 frames a Bash command from column 0, up to the
 //     pane divider (`─`), however far up: a long command fills the screen
-//     (51 rows on 2026-12-21); the first row under it is the title.
+//     (51 rows on 2026-12-21); the first row under it is the title. Only a
+//     prompt that says it is clipped (`↑ 47 more lines`) may lack them.
 // Anything else is not a permission prompt (it may still be another modal).
 // On 2026-11-18 the dashed rules made the dangerous-command prompt read as an
 // untitled 'unknown' list (user-pan, 4 h 48 min); they are accepted here only,
@@ -194,6 +195,10 @@ const DASHED_RULE_RE = /^╌{10,}$/;
 const PERMISSION_GUIDE_RE = /^\s+(?:Esc to cancel\b|tab to amend · (?:.* · )?esc to cancel$)/;
 // The title row's right-aligned key hint, cut off at the pane's width.
 const TITLE_HINT_RE = /\s{2,}ctrl\+.*$/;
+// A prompt taller than the screen: Claude Code shows its bottom part and this
+// row under the options; title and divider are above the visible part.
+const CLIPPED_ROW_RE = /^\s+↑ \d+ more lines?$/;
+export const CLIPPED_TITLE = 'Command too long to show in full';
 const PERMISSION_QUESTION_RE = /^\s+Do you want to .+\?$/;
 const OPTION_ROW_RE = /^(\s+)(❯\s+)?(\d+)\.\s+(.*)$/;
 const NOTICE_ROW_RE = /^\s*│\s?/;
@@ -228,6 +233,9 @@ function matchPermissionPrompt(lines) {
   if (guide < 0 || !PERMISSION_GUIDE_RE.test(lines[guide])) return null;
   let bottom = guide - 1;
   while (bottom >= 0 && !lines[bottom]) bottom--;
+  const clipped = bottom >= 0 && CLIPPED_ROW_RE.test(lines[bottom]);
+  if (clipped) bottom--;
+  while (bottom >= 0 && !lines[bottom]) bottom--;
   const block = bottom >= 0 ? permissionOptions(lines, bottom) : null;
   if (!block) return null;
   const question = block.first - 1;
@@ -238,9 +246,9 @@ function matchPermissionPrompt(lines) {
     if (RULE_RE.test(line)) { divider = i; break; }
     if (line && !/^\s/.test(line) && !DASHED_RULE_RE.test(line)) return null;
   }
-  if (divider < 0) return null;
+  if (divider < 0 && !clipped) return null;
   const body = lines.slice(divider + 1, guide + 1);
-  const titleRow = body.find((line) => line && !DASHED_RULE_RE.test(line));
+  const titleRow = divider < 0 ? CLIPPED_TITLE : body.find((line) => line && !DASHED_RULE_RE.test(line));
   if (!titleRow || titleRow === lines[question]) return null;
   const lastDashed = lines.slice(0, question).findLastIndex((line) => DASHED_RULE_RE.test(line));
   const notice = lines.slice(Math.max(divider, lastDashed) + 1, question).filter((line) => NOTICE_ROW_RE.test(line))

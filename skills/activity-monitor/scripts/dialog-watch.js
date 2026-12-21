@@ -72,6 +72,7 @@
  * never message content or other pane rows.
  */
 import { createHash } from 'node:crypto';
+import { CLIPPED_TITLE } from '../../comm-bridge/scripts/tmux-input-state.js';
 
 export const DIALOG_WATCH_TIMING = Object.freeze({
   permissionGraceMs: 60_000,
@@ -109,7 +110,9 @@ export function formatDeclinedNotice({ title, notice }) {
   // were not declined; the agent itself is told by Claude Code.
   const whose = /· from the .+ agent$/.test(String(title ?? '').trim())
     ? 'a tool call of your background agent was declined (the agent was told; it may have stopped, so check its result)'
-    : 'your last tool call was declined';
+    : title === CLIPPED_TITLE
+      ? 'a long command, yours or a background agent\'s, was declined (if you have agents running, check their results)'
+      : 'your last tool call was declined';
   return `${whose}. Claude Code asked for permission (${quoted}) `
     + 'and nobody can answer prompts in this session, so the prompt was cancelled after 60 seconds. '
     + 'Rewrite the command as the prompt advised, or do the step another way that needs no approval, and continue. '
