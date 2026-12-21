@@ -220,6 +220,13 @@ describe('CLI 2.1.354 permission prompts', () => {
     assert.equal(detectModal(fx.MAIN_RM_PROMPT_2_1_354.replace('in 2:00', 'in 0:09')).id, modal.id);
   });
 
+  it('a long command that makes the prompt fill the screen: still found, its rows kept out of the reason', () => {
+    const modal = detectModal(fx.AGENT_LONG_COMMAND_PROMPT);
+    assert.equal(modal.kind, 'permission');
+    assert.equal(modal.text, 'Bash command · from the general-purpose agent');
+    assert.match(modal.notice, /^Dangerous rm operation on '\.\.\/out\/\*'/);
+  });
+
   it('a last row that only mentions the keys is not the guide', () => {
     const guide = / tab to amend .*$/;
     for (const row of [' press esc to cancel', ' tab to amend', ' tab to amend · esc to cancel the job']) {

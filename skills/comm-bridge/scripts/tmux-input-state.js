@@ -176,14 +176,15 @@ function limitKind({ title, options }, rows) {
 //   - directly above the options the question row (`Do you want to …?`);
 //   - above that only indented rows, blank rows and the dashed rules (`╌`)
 //     with which CLI 2.1.326 frames a Bash command from column 0, up to the
-//     pane divider (`─`) within MAX_DIALOG_ROWS; the first row under it is the
-//     title.
+//     pane divider (`─`), however far up: a long command fills the screen
+//     (51 rows on 2026-12-21); the first row under it is the title.
 // Anything else is not a permission prompt (it may still be another modal).
 // On 2026-11-18 the dashed rules made the dangerous-command prompt read as an
 // untitled 'unknown' list (user-pan, 4 h 48 min); they are accepted here only,
 // so text in the transcript that merely looks like a menu stays no modal.
 //
-// `notice`: the `│` rows between title and question, the reason a safety check
+// `notice`: the `│` rows between the command's closing dashed rule and the
+// question (a long command's own rows carry `│` too), the reason a safety check
 // gives ("│ Dangerous rm operation on possibly-empty variable path: …" /
 // "│ (rewrite it as "${D:?}"/* or use a literal path)"), joined. `id`: a hash
 // of the prompt's rows except Claude Code's own auto-block countdown (`⚠ …`
@@ -232,7 +233,7 @@ function matchPermissionPrompt(lines) {
   const question = block.first - 1;
   if (question < 0 || !PERMISSION_QUESTION_RE.test(lines[question])) return null;
   let divider = -1;
-  for (let i = question - 1; i >= 0 && guide - i < MAX_DIALOG_ROWS; i--) {
+  for (let i = question - 1; i >= 0; i--) {
     const line = lines[i];
     if (RULE_RE.test(line)) { divider = i; break; }
     if (line && !/^\s/.test(line) && !DASHED_RULE_RE.test(line)) return null;
@@ -241,7 +242,8 @@ function matchPermissionPrompt(lines) {
   const body = lines.slice(divider + 1, guide + 1);
   const titleRow = body.find((line) => line && !DASHED_RULE_RE.test(line));
   if (!titleRow || titleRow === lines[question]) return null;
-  const notice = lines.slice(divider + 1, question).filter((line) => NOTICE_ROW_RE.test(line))
+  const lastDashed = lines.slice(0, question).findLastIndex((line) => DASHED_RULE_RE.test(line));
+  const notice = lines.slice(Math.max(divider, lastDashed) + 1, question).filter((line) => NOTICE_ROW_RE.test(line))
     .map((line) => line.replace(NOTICE_ROW_RE, '').trim()).filter(Boolean).join(' ');
   const stable = [];
   let inCountdown = false;

@@ -355,3 +355,22 @@ export const MAIN_RM_PROMPT_2_1_354 = [
   '',
   ' tab to amend · ctrl+x r to report unwanted prompt · esc to cancel',
 ].join('\n');
+// Live shape of 2026-12-21 20:12 (user-pan): a long command's rows carry `│` too
+// and the prompt is 51 rows high. Contents replaced.
+export const AGENT_LONG_COMMAND_PROMPT = [
+  '─'.repeat(200),
+  ' Bash command · from the general-purpose agent                                             ctrl+x r to report unwant',
+  ' Run the checks',
+  '',
+  '╌'.repeat(200),
+  ...Array.from({ length: 38 }, (_, i) => (i % 9 === 8 ? ' │' : ` │ echo step ${i}`)),
+  '╌'.repeat(200),
+  '',
+  " │ Dangerous rm operation on '../out/*': Claude Code can't follow the directory changes in this command, so it can't tell what that would remove",
+  '',
+  ' Do you want to proceed?',
+  ' ❯ 1. Yes',
+  '   2. No',
+  '',
+  ' tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel',
+].join('\n');
