@@ -311,3 +311,47 @@ export const BENIGN_MENU_ABOVE_COMPOSER = [
   '',
   ...composer(),
 ].join('\n');
+
+// CLI 2.1.354, captured 2026-12-21: the guide row starts with `tab to amend` and
+// ends with a lower-case `esc to cancel`. A background agent's prompt names the
+// agent in its title and has no auto-block countdown.
+export const AGENT_RM_PROMPT_2_1_354 = [
+  '  ⎿  $ earlier output',
+  '',
+  '─'.repeat(200),
+  ' Bash command · from the general-purpose agent                                                                                                                       ctrl+x r to report unwanted prompt',
+  ' List the preview folder, delete the files in it, then list it again',
+  '',
+  '╌'.repeat(200),
+  ' D=$(cat dirname.txt); ls "$D" ; rm -f $D/* ; ls -la preview',
+  '╌'.repeat(200),
+  '',
+  ' │ Dangerous rm operation on possibly-empty variable path: $D/* in `rm -f $D/*` (rewrite it as "${D:?}"/* or use a literal path)',
+  '',
+  ' Do you want to proceed?',
+  ' ❯ 1. Yes',
+  '   2. No',
+  '',
+  ' tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel',
+].join('\n');
+export const MAIN_RM_PROMPT_2_1_354 = [
+  '  ⎿  $ earlier output',
+  '',
+  '─'.repeat(200),
+  ' Bash command',
+  ' Delete the files in preview and list the folder',
+  '',
+  '╌'.repeat(200),
+  ' D=$(cat dirname.txt); rm -f $D/* ; ls -la preview',
+  '╌'.repeat(200),
+  '',
+  ' │ Dangerous rm operation on possibly-empty variable path: $D/* in `rm -f $D/*` (rewrite it as "${D:?}"/* or use a literal path)',
+  ' ⚠ Claude Code will automatically block this request in 2:00, to avoid holding up an unattended session',
+  '',
+  '',
+  ' Do you want to proceed?',
+  ' ❯ 1. Yes',
+  '   2. No',
+  '',
+  ' tab to amend · ctrl+x r to report unwanted prompt · esc to cancel',
+].join('\n');

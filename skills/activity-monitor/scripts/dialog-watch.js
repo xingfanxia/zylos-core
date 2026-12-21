@@ -105,7 +105,12 @@ const dialogKey = (modal, sessionRef) =>
 /** The one notice a session gets after its permission prompt was declined. */
 export function formatDeclinedNotice({ title, notice }) {
   const quoted = notice ? `"${clip(title)}" / "${clip(notice, 400)}"` : `"${clip(title)}"`;
-  return `your last tool call was declined. Claude Code asked for permission (${quoted}) `
+  // A background agent's prompt is drawn in the main session, whose own calls
+  // were not declined; the agent itself is told by Claude Code.
+  const whose = /· from the .+ agent$/.test(String(title ?? '').trim())
+    ? 'a tool call of your background agent was declined (the agent was told; it may have stopped, so check its result)'
+    : 'your last tool call was declined';
+  return `${whose}. Claude Code asked for permission (${quoted}) `
     + 'and nobody can answer prompts in this session, so the prompt was cancelled after 60 seconds. '
     + 'Rewrite the command as the prompt advised, or do the step another way that needs no approval, and continue. '
     + 'Do not repeat it unchanged.';

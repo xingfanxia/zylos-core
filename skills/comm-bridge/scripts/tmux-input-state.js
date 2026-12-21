@@ -166,7 +166,10 @@ function limitKind({ title, options }, rows) {
 // A pane counts as a permission prompt only when every part of the prompt is
 // where Claude Code draws it, read upward from the bottom of the screen:
 //   - no composer anywhere on screen (the prompt owns the keyboard);
-//   - the last row is the prompt's own guide (`Esc to cancel …`);
+//   - the last row is the prompt's own guide: `Esc to cancel · Tab to amend`,
+//     or since CLI 2.1.35x `tab to amend · … · esc to cancel` (2026-12-21: the
+//     new order read as 'unknown', and a background agent's prompt, which has
+//     no auto-block countdown, held user-pan for 9 h 40 min);
 //   - directly above it (blank rows aside) its numbered option block: exactly
 //     one focused row (`❯ 1. Yes`), numbers 1..n in order, option 1 a "Yes",
 //     some option a "No"; a deeper-indented row continues the option above;
@@ -187,7 +190,9 @@ function limitKind({ title, options }, rows) {
 // paragraph, which changes every second), so one prompt keeps its id while it
 // is up and a different prompt in the same pane gets another one.
 const DASHED_RULE_RE = /^╌{10,}$/;
-const PERMISSION_GUIDE_RE = /^\s+Esc to cancel\b/;
+const PERMISSION_GUIDE_RE = /^\s+(?:Esc to cancel\b|tab to amend · (?:.* · )?esc to cancel$)/;
+// The title row's right-aligned key hint, cut off at the pane's width.
+const TITLE_HINT_RE = /\s{2,}ctrl\+.*$/;
 const PERMISSION_QUESTION_RE = /^\s+Do you want to .+\?$/;
 const OPTION_ROW_RE = /^(\s+)(❯\s+)?(\d+)\.\s+(.*)$/;
 const NOTICE_ROW_RE = /^\s*│\s?/;
@@ -246,7 +251,7 @@ function matchPermissionPrompt(lines) {
     if (!inCountdown) stable.push(line);
   }
   const id = createHash('sha256').update(stable.join('\n')).digest('hex').slice(0, 16);
-  return { kind: 'permission', text: titleRow.trim(), ...(notice ? { notice } : {}), id };
+  return { kind: 'permission', text: titleRow.trim().replace(TITLE_HINT_RE, ''), ...(notice ? { notice } : {}), id };
 }
 
 /**

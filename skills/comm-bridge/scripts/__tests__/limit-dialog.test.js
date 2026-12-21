@@ -204,6 +204,30 @@ describe('CLI 2.1.326 dangerous-command prompt', () => {
   });
 });
 
+// 2026-12-21, user-pan: the guide row changed order and case, both prompts read
+// as 'unknown', and nothing ever cancelled the background agent's.
+describe('CLI 2.1.354 permission prompts', () => {
+  const withoutId = ({ id, ...rest }) => rest;
+
+  it('a background agent\'s prompt is a permission prompt titled without the key hint', () => {
+    assert.deepEqual(withoutId(detectModal(fx.AGENT_RM_PROMPT_2_1_354)),
+      { kind: 'permission', text: 'Bash command · from the general-purpose agent', notice: fx.DANGEROUS_RM_NOTICE });
+  });
+
+  it('the session\'s own prompt is one too, and keeps its id through the countdown', () => {
+    const modal = detectModal(fx.MAIN_RM_PROMPT_2_1_354);
+    assert.deepEqual(withoutId(modal), { kind: 'permission', text: 'Bash command', notice: fx.DANGEROUS_RM_NOTICE });
+    assert.equal(detectModal(fx.MAIN_RM_PROMPT_2_1_354.replace('in 2:00', 'in 0:09')).id, modal.id);
+  });
+
+  it('a last row that only mentions the keys is not the guide', () => {
+    const guide = / tab to amend .*$/;
+    for (const row of [' press esc to cancel', ' tab to amend', ' tab to amend · esc to cancel the job']) {
+      assert.notEqual(detectModal(fx.MAIN_RM_PROMPT_2_1_354.replace(guide, row))?.kind, 'permission', row);
+    }
+  });
+});
+
 describe('a permission prompt is identified positively, never by elimination', () => {
   it('a benign menu printed above an ordinary composer is no modal (as on base)', () => {
     assert.equal(detectModal(fx.BENIGN_MENU_ABOVE_COMPOSER), null);

@@ -447,3 +447,16 @@ describe('dialog watch timing', () => {
     assert.equal(DIALOG_WATCH_TIMING.stuckAfterMs, 10 * MIN);
   });
 });
+
+it('a background agent\'s prompt (CLI 2.1.354) is cancelled after 60 s and the notice says whose call it was', async () => {
+  const modal = detectModal(fx.AGENT_RM_PROMPT_2_1_354);
+  const h = harness();
+  await h.run(59 * SEC, { modal });
+  assert.deepEqual(h.keys, []);
+  await h.run(61 * SEC, { modal });
+  assert.deepEqual(h.keys, [{ key: 'Escape', sessionRef: PANE, dialogId: modal.id }]);
+  await h.run(2 * MIN, { modal: null });
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0].text, /^a tool call of your background agent was declined/);
+  assert.match(formatDeclinedNotice({ title: 'Bash command' }), /^your last tool call was declined\./);
+});
