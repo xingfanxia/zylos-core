@@ -1,0 +1,97 @@
+--- a/src/index.js
++++ b/src/index.js
+@@ -9,4 +9,5 @@
+
+ import './lib/load-env.js';
++import { AsyncLocalStorage } from 'node:async_hooks';
+ import express from 'express';
+ import crypto from 'crypto';
+@@ -75,4 +76,5 @@
+
+ function isDuplicate(messageId) {
++  if (delivery.getStore()) return false; // gateway owns durable deduplication
+   if (!messageId) return false;
+   if (processedMessages.has(messageId)) {
+@@ -749,4 +751,6 @@
+  */
+ function sendToC4(source, endpoint, content, onReject, onSuccess = null) {
++  const job = delivery.getStore();
++  if (job) return job.submit(source, endpoint, content, onReject, onSuccess, job.files);
+   sendToC4Core(source, endpoint, content, onReject, onSuccess,
+     { env: { ...process.env, FEISHU_INTERNAL_SECRET: INTERNAL_SECRET } });
+@@ -959,4 +963,6 @@
+
+   if (mediaPath) {
++    const job = delivery.getStore();
++    if (job) job.files ??= [mediaPath];
+     message += ` ---- file: ${escapeXml(mediaPath)}`;
+   }
+@@ -1144,4 +1150,5 @@
+  */
+ async function handleMessage(data) {
++  const mediaDir = delivery.getStore()?.dir ?? MEDIA_DIR;
+   const message = data.message;
+   const sender = data.sender;
+@@ -1259,5 +1266,5 @@
+       for (const imgKey of imageKeys) {
+         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+-        const localPath = path.join(MEDIA_DIR, `feishu-${timestamp}-${imgKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8)}.png`);
++        const localPath = path.join(mediaDir, `feishu-${timestamp}-${imgKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8)}.png`);
+         const result = await downloadImage(messageId, imgKey, localPath);
+         if (result.success) {
+@@ -1266,4 +1273,5 @@
+       }
+       if (mediaPaths.length > 0) {
++        if (delivery.getStore()) delivery.getStore().files = mediaPaths;
+         const mediaLabel = mediaPaths.length === 1 ? '[image]' : `[${mediaPaths.length} images]`;
+         const msg = formatMessage('p2p', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, [], mediaPaths[0], { quotedContent, threadContext, threadRootId });
+@@ -1280,5 +1288,5 @@
+       let localPath = null;
+       try {
+-        localPath = buildSafeDownloadPath(MEDIA_DIR, `feishu-${timestamp}`, fileName);
++        localPath = buildSafeDownloadPath(mediaDir, `feishu-${timestamp}`, fileName);
+       } catch (err) {
+         console.warn(`[feishu] Blocked unsafe file path: ${err.message}`);
+@@ -1404,5 +1412,5 @@
+       for (const imgKey of imageKeys) {
+         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+-        const localPath = path.join(MEDIA_DIR, `feishu-group-${timestamp}-${imgKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8)}.png`);
++        const localPath = path.join(mediaDir, `feishu-group-${timestamp}-${imgKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8)}.png`);
+         const result = await downloadImage(messageId, imgKey, localPath);
+         if (result.success) {
+@@ -1411,4 +1419,5 @@
+       }
+       if (mediaPaths.length > 0) {
++        if (delivery.getStore()) delivery.getStore().files = mediaPaths;
+         const mediaLabel = mediaPaths.length === 1 ? '[image]' : `[${mediaPaths.length} images]`;
+         const msg = formatMessage('group', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, contextMessages, mediaPaths[0], { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId) });
+@@ -1432,5 +1441,5 @@
+       let localPath = null;
+       try {
+-        localPath = buildSafeDownloadPath(MEDIA_DIR, `feishu-group-${timestamp}`, fileName);
++        localPath = buildSafeDownloadPath(mediaDir, `feishu-group-${timestamp}`, fileName);
+       } catch (err) {
+         console.warn(`[feishu] Blocked unsafe file path: ${err.message}`);
+@@ -1476,4 +1485,5 @@
+     eventDispatcher: new Lark.EventDispatcher({ logger: createRedactingLogger() }).register({
+       'im.message.receive_v1': async (data) => {
++        if (enqueue) return enqueue(data);
+         try {
+           await handleMessage(data);
+@@ -1672,4 +1682,16 @@
+ }
+
++// Optional durable WebSocket ingress. Let persistence errors reach the SDK.
++const delivery = new AsyncLocalStorage();
++let enqueue;
++if (process.env.AX_FEISHU_GATEWAY) {
++  if (connectionMode !== 'websocket') throw new Error('Gateway requires WebSocket mode');
++  const { start } = await import(process.env.AX_FEISHU_GATEWAY);
++  enqueue = await start({
++    component: path.resolve(import.meta.dirname, '..'), updateCursor,
++    handleMessage: (data, submit, dir) => delivery.run({ submit, dir }, () => handleMessage(data)),
++  });
++}
++
+ // Fetch bot identity, then start the selected transport
+ (async () => {
