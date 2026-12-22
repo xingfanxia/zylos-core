@@ -16,6 +16,7 @@ cherry-pick the commits of the previous branch. One commit is one feature.
 | `install.mjs` | Applies the settings below. Repeatable. | |
 | `hooks/deny-permission-prompt.mjs` | Core presses Enter on permission prompts, and leaves worker prompts open. Ours refuses both at once, so no menu can freeze a session. | Core can refuse prompts |
 | `instructions/coordinator-workers.md` | The main session answers people; background workers do the long work, on the same model. | |
+| `failover/` | Moves the install to the next account when the present one is out of quota or logged out, after one real test request, and moves back later. Installed when `.zylos/runtime-profiles.json` exists. Set `AX_CODEX_BIN` and `CLAUDE_BIN` to the native CLIs when wrappers are first on PATH. | Core has several accounts per runtime |
 
 Fork branches before 1.2.1 (`deploy/*-v096*` and older) changed core itself.
 They are kept as history and for rollback only.

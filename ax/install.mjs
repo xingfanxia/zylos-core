@@ -2,6 +2,7 @@
 // Apply our settings to a stock Zylos 1.2.x install. Safe to run again, and
 // meant to be run after every `zylos upgrade --self`.
 //   node install.mjs [--dry-run]
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,7 +56,7 @@ export function install({ root = process.env.ZYLOS_DIR || path.join(os.homedir()
   const changed = edits.filter(e => e.before !== e.after);
   if (!dryRun) {
     if (fs.realpathSync(SOURCE) !== path.resolve(target)) {
-      fs.cpSync(SOURCE, target, { recursive: true, filter: file => path.basename(file) !== 'test' });
+      fs.cpSync(SOURCE, target, { recursive: true, filter: file => !['test', '__tests__'].includes(path.basename(file)) });
     }
     for (const { file, after } of changed) {
       const mode = fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600;
@@ -64,6 +65,10 @@ export function install({ root = process.env.ZYLOS_DIR || path.join(os.homedir()
       fs.writeFileSync(temporary, after, { mode });
       fs.renameSync(temporary, file);
     }
+  }
+  if (!dryRun && fs.existsSync(path.join(root, '.zylos/runtime-profiles.json'))) {
+    execFileSync(process.execPath, [path.join(target, 'failover/install.mjs')], { env: { ...process.env, HOME: home, ZYLOS_DIR: root }, stdio: 'inherit' });
+    log('account failover installed; apply with: pm2 startOrRestart <root>/pm2/ecosystem.config.cjs --update-env && pm2 save');
   }
   for (const { file } of changed) log(`${dryRun ? 'would update' : 'updated'} ${file}`);
   if (!changed.length) log('settings already applied');
