@@ -3,10 +3,11 @@ import { parseEnv } from 'node:util';
 import { expand, json, sessions, windows } from '../files.mjs';
 
 // Core only confirms a rejected login from wording that Claude Code no longer
-// uses, so the raw hook event is the signal. The caller confirms it with a proof.
+// uses, so the raw hook event is the signal. A demand for identity verification
+// arrives as `unknown`, like many harmless errors. The caller confirms with a proof.
 export function rejected({ monitor }) {
   const hook = json(monitor + '/runtime-health/claude.json', {}).hook?.lastHook;
-  return hook?.event === 'stop_failure' && hook.error === 'authentication_failed' ? hook.observedAt : 0;
+  return hook?.event === 'stop_failure' && ['authentication_failed', 'unknown'].includes(hook.error) ? hook.observedAt : 0;
 }
 
 export function observe(ctx, profile, since) {
@@ -22,7 +23,7 @@ export function observe(ctx, profile, since) {
   return { quota };
 }
 
-const refuse = reason => { throw Object.assign(Error(), { reason }); };
+const refuse = (reason, more) => { throw Object.assign(Error(), { reason, ...more }); };
 const keys = ['ANTHROPIC_API_KEY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_OAUTH_TOKEN','ANTHROPIC_BASE_URL','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'];
 
 function tokenFor({ home, root }, p) {
@@ -44,9 +45,22 @@ function tokenFor({ home, root }, p) {
 }
 export function prove(ctx, p) {
   const token = tokenFor(ctx, p);
-  const reply = JSON.parse(ctx.run('claude', ['-p', 'Reply only OK', '--max-turns', '1',
+  let output;
+  try { output = ctx.run('claude', ['-p', 'Reply only OK', '--max-turns', '1',
     '--tools', '', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
-    '--output-format', 'json', ...(p.model ? ['--model', p.model] : [])], { CLAUDE_CODE_OAUTH_TOKEN: token }));
+    '--output-format', 'json', ...(p.model ? ['--model', p.model] : [])], { CLAUDE_CODE_OAUTH_TOKEN: token });
+  } catch (e) {
+    // The CLI exits 1 on an API error and still prints its JSON result.
+    if (e.code === 'ETIMEDOUT') refuse('check timed out', { transient: true });
+    output = e.stdout;
+  }
+  let reply;
+  try { reply = JSON.parse(output); } catch { refuse('check gave no result', { transient: true }); }
+  if (reply.api_error_code === 'verification_required') {
+    refuse('identity verification required', { held: true, url: reply.result?.match(/https:\/\/portal\.anthropic\.com\/[^\s"<>]+/)?.[0] });
+  }
+  // Only an answer about this account counts against it, not a network or server fault.
+  if (reply.is_error && ![401, 403, 429].includes(reply.api_error_status)) refuse('no verdict on the account', { transient: true });
   if (reply.subtype !== 'success' || reply.is_error !== false || reply.result?.trim() !== 'OK') refuse('account did not answer the check');
   return { input: token + '\n', flags: ['--save-setup-token-stdin'] };
 }

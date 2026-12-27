@@ -5,6 +5,7 @@ import { atomic, installRoot, json, locked, windows } from './files.mjs';
 import * as claude from './claude/index.mjs';
 import * as codex from './codex/index.mjs';
 import { resumeOverloads } from './codex/overload.mjs';
+import { due } from './notice.mjs';
 
 const adapters = { claude, codex };
 const blocked = (policy, id) => policy.hold_profiles?.includes(id) || policy.ineligible_profiles?.includes(id);
@@ -166,6 +167,9 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
       delete s.wait[id];
       delete s.quota[id];
       delete s.reload;
+      delete s.recheck;
+      delete s.unclear;
+      delete s.stuck;
       write(file, s);
       return 'verified';
     }
@@ -197,6 +201,7 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
       delete s.wait[id];
       delete s.quota[id];
       if (live) {
+        delete s.recheck;
         s.reload = { id, key, since: t, old: status().map(row => row.runId) };
         write(file, s);
         clearHealth(health(p.runtime), t);
@@ -209,7 +214,36 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     return live && !!previous;
   }
 
+  // The provider wants the owner to verify their identity. Only they can clear that.
+  function hold(s, id, e, left) {
+    const known = s.held?.[id];
+    s.held = { ...s.held, [id]: { since: now(), ...known, url: e.url, left: left || !!known?.left } };
+    s.wait[id] = now() + 1800000;
+  }
+
+  // Tell the owner through Core's own alert target. The count is saved first, so a
+  // lost result cannot repeat a message forever.
+  function tell(outcome) {
+    const s = json(file, null), doc = json(profiles, {});
+    const config = json(meta + '/config.json', {});
+    const notice = s && due(s, doc, outcome, now(), config.language);
+    if (!notice) return;
+    const [channel, ...rest] = (config.alert_target ?? 'default').split(':');
+    const target = rest.length ? [channel, rest.join(':')] : ['dashboard', 'origin'];
+    notice.entry.tries = (notice.entry.tries ?? 0) + 1;
+    write(file, s);
+    run(process.execPath, [skills + '/comm-bridge/scripts/c4-send.js', ...target], { ZYLOS_SYSTEM_SEND: '1' }, notice.text + '\n');
+    notice.entry.told = true;
+    write(file, s);
+  }
+
   function tick() {
+    const outcome = step();
+    try { tell(outcome); } catch { console.warn('account notice not sent'); }
+    return outcome;
+  }
+
+  function step() {
     const doc = json(profiles, {}), policy = doc.runtime_failover;
     if (!policy?.chain?.length || policy.enabled === false) return 'disabled';
     fs.mkdirSync(shadow, { recursive: true, mode: 0o700 });
@@ -256,28 +290,45 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     try { usage = adapters[active.runtime].observe(ctx, active, since); } catch { /* health still applies */ }
     // A session reported a rejected login or limit that Core did not record. A proof
     // on the same account decides, and a later success withdraws the report.
-    let refused = false, reported = 0;
-    const known = ['rate_limited', 'auth_failed'].includes(h.health) || usage.reserve || limited(usage.quota ?? [], high, t).length;
+    // An account held for verification stays refused until it answers again.
+    const held = !retry && !s.suspended && !!s.held?.[id]?.left;
+    let refused = held, reported = 0;
+    const judged = ['rate_limited', 'auth_failed'].includes(h.health) && h.hook?.lastHook?.error !== 'unknown';
+    const known = held || judged || usage.reserve || limited(usage.quota ?? [], high, t).length;
     if (!retry && !s.suspended && !known) try { reported = adapters[active.runtime].rejected(ctx, active, since); } catch { /* Core's health still applies. */ }
-    if (reported > since && reported !== s.provedAt) {
-      refused = s.refused?.id === id && s.refused.at === reported && s.wait[id] > t;
+    if ((held || (reported > since && reported !== s.provedAt)) && !(s.recheck > t)) {
+      refused = !held && s.refused?.id === id && s.refused.at === reported && s.wait[id] > t;
       if (!refused) {
         try {
           const { quota } = adapters[active.runtime].prove(ctx, active);
           if (quota?.length) usage.quota = quota;
+          delete s.held?.[id];
+          delete s.recheck;
+          delete s.unclear;
           // An answer on a used-up window is still a refusal.
           if (limited(quota ?? [], high, t).length) {
             refused = true;
             s.refused = { id, at: reported };
             delete s.wait[id];
           } else s.provedAt = reported;
-        } catch {
+        } catch (e) {
           // The login was replaced during the proof: the next poll reloads onto it.
           const key = adapters[active.runtime].accountKey?.(ctx, active);
           if (key && key !== s.accounts[id]) return 'account changed';
-          refused = true;
-          s.refused = { id, at: reported };
-          delete s.wait[id];
+          // No verdict is no reason to leave, unless the account stays out of reach.
+          if (e.transient && (held || (s.unclear = (s.unclear ?? 0) + 1) < 3)) {
+            refused = held;
+            s.recheck = t + 60000;
+          } else {
+            refused = true;
+            s.refused = { id, at: reported };
+            delete s.wait[id];
+            delete s.unclear;
+            if (e.held) {
+              hold(s, id, e, true);
+              s.recheck = t + 300000;
+            }
+          }
         }
         write(file, s);
       }
@@ -296,7 +347,13 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     const leave = hard || full.length || policy.ineligible_profiles?.includes(id) || index < 0;
     if ((usage.reserve || s.suspended) && (!s.stopped || status().length)) suspend(s);
     if (!retry && !s.suspended && !leave && (!index || policy.auto_recover === false ||
-        t - at < (policy.min_dwell_sec ?? 0) * 1000)) return 'idle';
+        t - at < (policy.min_dwell_sec ?? 0) * 1000)) {
+      if (s.stuck) {
+        delete s.stuck;
+        write(file, s);
+      }
+      return 'idle';
+    }
     if ((hard || full.length) && !retry && !s.wait[id]) {
       s.lastLimit = { id, ...nextProof(h, full, hard, t) };
       s.wait[id] = s.lastLimit.until;
@@ -305,15 +362,28 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     const later = chain.slice(index + 1), earlier = chain.slice(0, index);
     const choices = retry || s.suspended ? [retry, ...later, ...earlier, id] : leave
       ? [...later, ...(policy.auto_recover !== false || policy.wrap_on_exhausted ? earlier : [])] : earlier;
+    // Another account of the same provider is no way around a demand for verification.
+    // A held backup leaves only the accounts before it open.
+    const barred = key => Object.entries(s.held ?? {}).some(([other, { left }]) => other !== key && chain.includes(other) &&
+      !blocked(policy, other) && all[other].runtime === all[key]?.runtime && (left || chain.indexOf(other) < chain.indexOf(key)));
     for (const key of new Set(choices)) {
+      if (barred(key)) continue;
       if (!chain.includes(key) || blocked(policy, key) || (key === id && !s.suspended && !retry)) continue;
       const p = all[key], adapter = adapters[p.runtime];
       if (key !== id) syncAccount(s, key, p, t, false);
       if (!allowed(key) || (chain.indexOf(key) < index && limited(s.quota[key] ?? [], low, t).length)) continue;
       let proof;
-      try { proof = adapter.prove(ctx, p); } catch (e) {
+      try {
+        proof = adapter.prove(ctx, p);
+        delete s.held?.[key];
+      } catch (e) {
         // Only our own reason or the exit kind. Never log credential-bearing CLI errors.
         console.warn('account failover skipped', key, e.reason ?? e.code ?? e.signal ?? e.status ?? 'check failed');
+        if (e.held) {
+          hold(s, key, e, key === id);
+          write(file, s);
+          continue;
+        }
       }
       const over = limited(proof?.quota ?? [], chain.indexOf(key) < index ? low : high, t);
       if (!proof || over.length) {
@@ -329,6 +399,11 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
         apply(s, key, p, proof, doc, since);
         return 'starting';
       } catch { write(file, s); return 'apply failed, retrying'; }
+    }
+    const down = hard || s.suspended;
+    if (down ? s.stuck?.id !== id : s.stuck) {
+      s.stuck = down ? { id, since: t } : undefined;
+      write(file, s);
     }
     return s.suspended ? 'suspended' : 'waiting';
   }
