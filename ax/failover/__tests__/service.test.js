@@ -294,12 +294,16 @@ test('only a token file Claude actually reads blocks a tier', () => {
   }
 });
 
+// The CLI prints its result and exits 1 when the API refuses a request.
+const apiError = (status, code, result = 'API Error') => Object.assign(Error(), { status: 1, stdout: JSON.stringify({
+  type: 'result', subtype: 'success', is_error: true, api_error_status: status, api_error_code: code, result }) });
+
 test('a rejected login that Core leaves at ok moves on only when the same account fails a proof', () => {
   for (const dead of [true, false]) {
     const f = fixture();
     f.health('ok', { hook: { lastHook: { event: 'stop_failure', error: 'authentication_failed', observedAt: f.t } } });
     f.before = (bin, args, opts) => {
-      if (dead && bin === 'claude' && opts.env.CLAUDE_CODE_OAUTH_TOKEN === 'private-a') throw Error();
+      if (dead && bin === 'claude' && opts.env.CLAUDE_CODE_OAUTH_TOKEN === 'private-a') throw apiError(401);
     };
     assert.equal(f.tick(), dead ? 'starting' : 'idle');
     assert.equal(f.probes().length, dead ? 2 : 1);
@@ -314,7 +318,7 @@ test('a rejected login that Core leaves at ok moves on only when the same accoun
 test('a dead account without an alternative is proved once until its wait ends', () => {
   const f = fixture(['a']);
   f.health('ok', { hook: { lastHook: { event: 'stop_failure', error: 'authentication_failed', observedAt: f.t } } });
-  f.before = bin => { if (bin === 'claude') throw Error(); };
+  f.before = bin => { if (bin === 'claude') throw apiError(401); };
   for (const [seconds, probes] of [[0, 1], [10, 1], [301, 2], [310, 2], [320, 2], [602, 3]]) {
     const at = f.t;
     f.t += seconds * 1000;
@@ -335,13 +339,166 @@ test('a success after a refused turn keeps the account when an alternative appea
   const f = fixture();
   f.policy({ hold_profiles: ['b'] });
   f.health('ok', { hook: { lastHook: { event: 'stop_failure', error: 'authentication_failed', observedAt: f.t } } });
-  f.before = bin => { if (bin === 'claude') throw Error(); };
+  f.before = bin => { if (bin === 'claude') throw apiError(401); };
   assert.equal(f.tick(), 'waiting');
   f.health('ok', { hook: { lastHook: { event: 'stop', observedAt: f.t + 1000 } } });
   f.policy({ hold_profiles: [] });
   f.t += 10000;
   assert.equal(f.tick(), 'idle');
   assert.equal(f.probes().length, 1);
+});
+
+// The real answer for a held account on 2026-12-24, shortened.
+const verification = () => apiError(403, 'verification_required',
+  'API Error: Your account can\'t receive replies from Claude right now. You can find the next step in the Anthropic Verification Portal: https://portal.anthropic.com/verify?org=o-1');
+const failedTurn = (f, error = 'unknown') => f.health('ok', { hook: { lastHook: { event: 'stop_failure', error, observedAt: f.t } } });
+const withNotices = f => {
+  write(f.root + '/.zylos/config.json', { alert_target: 'feishu:owner|type:p2p' });
+  f.policy({ notifications: { name: 'Pan' } });
+  f.dead = {};
+  f.before = (bin, args, opts) => {
+    const id = bin === 'claude' ? opts.env.CLAUDE_CODE_OAUTH_TOKEN.slice(-1) : bin === 'codex' ? path.basename(opts.env.CODEX_HOME) : null;
+    if (f.dead[id]) throw f.dead[id]();
+    if (f.sendFails && args[0]?.endsWith('/c4-send.js')) throw Error();
+  };
+  f.notices = () => f.calls.filter(c => c.args[0]?.endsWith('/c4-send.js'));
+  f.tried = () => f.probes().map(c => c.bin === 'claude' ? c.opts.env.CLAUDE_CODE_OAUTH_TOKEN.slice(-1) : path.basename(c.opts.env.CODEX_HOME));
+  return f;
+};
+
+test('an account held for identity verification goes to Codex past the other Claude account, tells the owner once and returns', () => {
+  const f = withNotices(fixture(['a', 'b', 'x']));
+  failedTurn(f);
+  f.dead.a = verification;
+  assert.equal(f.tick(), 'starting');
+  assert.deepEqual(f.tried(), ['a', 'x']);
+  assert.equal(f.notices().length, 0);
+  f.rows = [session('codex', 'new')];
+  assert.equal(f.tick(), 'verified');
+  assert.equal(f.active(), 'x');
+  assert.equal(json(f.state).recheck, undefined, 'a refusal on the new account is checked at once');
+  const [notice] = f.notices();
+  assert.deepEqual(notice.args.slice(1), ['feishu', 'owner|type:p2p']);
+  assert.match(notice.opts.input, /^【Pan】账号 a .*换到 x[\s\S]*https:\/\/portal\.anthropic\.com\/verify\?org=o-1\n$/);
+  for (let i = 0; i < 5; i++) { f.t += 600000; f.tick(); }
+  assert.equal(f.active(), 'x');
+  assert.ok(!f.tried().includes('b'));
+  assert.ok(f.tried().filter(id => id === 'a').length <= 3);
+  assert.equal(f.notices().length, 1);
+  delete f.dead.a;
+  f.t += 1800000;
+  assert.equal(f.tick(), 'starting');
+  f.rows = [session('claude', 'back')];
+  assert.equal(f.tick(), 'verified');
+  assert.equal(f.active(), 'a');
+  assert.deepEqual(json(f.state).held, {});
+});
+
+test('a held backup is skipped without blocking the first account', () => {
+  const f = withNotices(fixture(['a', 'b', 'x']));
+  f.health('auth_failed');
+  f.dead.b = verification;
+  assert.equal(f.tick(), 'starting');
+  assert.deepEqual(f.tried(), ['b', 'x']);
+  f.rows = [session('codex', 'new')];
+  assert.equal(f.tick(), 'verified');
+  assert.match(f.notices()[0].opts.input, /备用账号 b/);
+  f.t += 600000;
+  assert.equal(f.tick(), 'starting');
+  assert.equal(json(f.state).pending.id, 'a');
+});
+
+test('taking the held account out of the chain allows the other Claude account again', () => {
+  const f = withNotices(fixture(['a', 'b']));
+  failedTurn(f);
+  f.dead.a = verification;
+  assert.equal(f.tick(), 'waiting');
+  assert.match(f.notices()[0].opts.input, /没有别的账号/);
+  f.t += 290000;
+  assert.equal(f.tick(), 'waiting');
+  assert.deepEqual(f.tried(), ['a']);
+  assert.equal(f.notices().length, 1);
+  f.policy({ chain: ['b'] });
+  assert.equal(f.tick(), 'starting');
+  assert.equal(json(f.state).pending.id, 'b');
+});
+
+test('a held backup closes the Claude accounts behind it', () => {
+  const f = withNotices(fixture(['a', 'b', 'c', 'x']));
+  f.health('auth_failed');
+  f.dead.b = verification;
+  assert.equal(f.tick(), 'starting');
+  assert.deepEqual(f.tried(), ['b', 'x']);
+});
+
+test('a demand for verification is noticed although Core already reports a limit', () => {
+  const f = withNotices(fixture(['a', 'b', 'x']));
+  f.health('rate_limited', { hook: { lastHook: { event: 'stop_failure', error: 'unknown', observedAt: f.t } } });
+  f.dead.a = verification;
+  assert.equal(f.tick(), 'starting');
+  assert.deepEqual(f.tried(), ['a', 'x']);
+});
+
+test('a held account without an alternative stays refused through an unclear check, and leaves or recovers later', () => {
+  const start = () => {
+    const f = withNotices(fixture(['a', 'x']));
+    failedTurn(f);
+    f.dead = { a: verification, x: () => Error() };
+    assert.equal(f.tick(), 'waiting');
+    f.t += 301000;
+    failedTurn(f);
+    f.dead.a = () => apiError(529);
+    assert.equal(f.tick(), 'waiting');
+    return f;
+  };
+  const moved = start();
+  delete moved.dead.x;
+  moved.t += 61000;
+  assert.equal(moved.tick(), 'starting');
+  assert.equal(json(moved.state).pending.id, 'x');
+  const back = start();
+  delete back.dead.a;
+  back.t += 61000;
+  assert.equal(back.tick(), 'idle');
+  assert.deepEqual(json(back.state).held, {});
+});
+
+test('an unknown turn error leaves only when the check blames the account', () => {
+  for (const [error, outcome] of [[null, 'idle'], [() => apiError(529), 'idle'], [() => apiError(null), 'idle'],
+    [() => Object.assign(Error(), { code: 'ETIMEDOUT' }), 'idle'], [() => Object.assign(Error(), { status: 1, stdout: '' }), 'idle'], [() => apiError(401), 'starting'], [() => apiError(429), 'starting']]) {
+    const f = withNotices(fixture(['a', 'x']));
+    failedTurn(f);
+    if (error) f.dead.a = error;
+    assert.equal(f.tick(), outcome, String(error));
+    assert.equal(f.tick(), outcome, String(error));
+    assert.equal(f.tried().filter(id => id === 'a').length, 1);
+    if (outcome !== 'idle') continue;
+    f.t += 61000;
+    f.tick();
+    assert.equal(f.tried().length, error ? 2 : 1, String(error));
+    f.t += 61000;
+    assert.equal(f.tick(), error ? 'starting' : 'idle', 'out of reach three times in a row');
+  }
+});
+
+test('the owner hears once when no account is left, and a failing notice stops after three tries', () => {
+  const f = withNotices(fixture(['a', 'x']));
+  f.health('auth_failed');
+  f.dead.x = () => Error();
+  f.sendFails = true;
+  assert.equal(f.tick(), 'waiting');
+  assert.equal(f.notices().length, 0);
+  f.t += 121000;
+  for (let i = 0; i < 6; i++) assert.equal(f.tick(), 'waiting');
+  assert.equal(f.notices().length, 3);
+  assert.match(f.notices()[0].opts.input, /账号 a 用不了/);
+  write(f.root + '/.zylos/config.json', { language: 'en', alert_target: 'slack:C1' });
+  f.policy({ notifications: { name: 'swe', mention: '<@U1>' } });
+  const s = json(f.state);
+  delete s.stuck.tries;
+  write(f.state, s);
+  f.tick();
+  assert.match(f.notices().at(-1).opts.input, /^<@U1> \[swe\] Account a cannot be used/);
 });
 
 const refusedCodex = chain => {

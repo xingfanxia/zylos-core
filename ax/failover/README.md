@@ -88,6 +88,21 @@ Run one daemon per install and retire the old overload watcher at cutover.
   failure. A refused Codex session cannot write its handoff, so only that
   run is stopped once another account has passed its proof. The group's new
   session is told to answer what is still open.
+- Anthropic can hold an account until its owner verifies their identity (HTTP
+  403, `verification_required`). Core records such a turn as `unknown`, so any
+  `unknown` failure is checked with one proof. An answer of 401, 403 or 429
+  counts against the account. A timeout, server fault or unreadable result is
+  checked again after a minute, and counts after the third in a row. A held
+  account is left at once and tried again every 30 minutes. As long as it stays
+  in the chain, other Claude accounts are skipped: moving to one would be a way
+  around the demand. A held backup closes only the Claude accounts behind it;
+  the first account may still be used again. Take the held account out of the
+  chain to use another one.
+- The owner is told once per held account, and once when no account has been
+  usable for two minutes. The message goes to Core's `alert_target`, or to
+  Dashboard Origin if that is not set. `runtime_failover.notifications` may hold
+  a `name`, for owners who receive alerts from several installs, and a
+  `mention`, for channels where someone must be called.
 - Known cooldowns and reset times survive restarts in `.zylos/ax-failover.json`.
   The earliest exhausted live window determines when to probe again. A
   threshold-only switch uses the windows that crossed the switch threshold.
