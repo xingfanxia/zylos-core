@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
 import { service } from '../service.mjs';
 import { install } from '../install.mjs';
 import { json, locked } from '../files.mjs';
+import { validateRestartRequests } from '../../../skills/activity-monitor/scripts/restart-request-store.js';
 import { buildCleanEnv, loadRuntimeEnvManifest } from '../../../cli/lib/runtime/tmux-env.js';
 
 const source = path.resolve(import.meta.dirname, '../../..');
@@ -182,6 +184,182 @@ test('group restart waits for all sessions, rejects wrong runtime and times out'
   assert.equal(f.probes().length, 2);
   f.rows = [session('codex','four'), session('codex','five','chat:one')];
   assert.equal(f.tick(), 'verified');
+});
+
+// Core 1.3: a whole restart records the groups it leaves stopped, and refuses
+// runtime changes until its request is closed.
+function ending(f, group, runId, pending) {
+  fs.mkdirSync(f.root + '/comm-bridge', { recursive: true });
+  const db = new DatabaseSync(f.root + '/comm-bridge/c4.db');
+  db.exec('CREATE TABLE IF NOT EXISTS run_endings(session_group PRIMARY KEY, run_id, reason, continuation_pending)');
+  db.prepare("INSERT OR REPLACE INTO run_endings VALUES(?,?,'upgrade',?)").run(group, runId, pending);
+  db.close();
+}
+const upgrade = { requestId: 'r1', reason: 'upgrade', acceptedAt: 1, runIds: ['old'] };
+const manual = { requestId: 'r2', reason: 'manual_restart', acceptedAt: 1, runIds: ['other'], expectedRunId: 'other', mode: 'multi', sessionGroup: 'chat:one' };
+const requests = f => f.monitor + '/restart-requests.json';
+const ask = (f, rows) => {
+  assert.ok(validateRestartRequests(rows));
+  write(requests(f), rows);
+};
+
+test('a group Core leaves asleep after the restart does not fail the switch', () => {
+  const f = fixture();
+  f.health('rate_limited');
+  f.rows.push(session('claude','two','chat:one'));
+  assert.equal(f.tick(), 'starting');
+  f.rows = [session('claude','new')];
+  ending(f, 'chat:one', 'two', 1);
+  assert.equal(f.tick(), 'starting'); // stopped, still to be continued
+  ending(f, 'chat:one', 'two', 0);
+  assert.equal(f.tick(), 'verified');
+  assert.equal(f.probes().length, 1);
+});
+
+test('an ending of an earlier run does not excuse a missing group', () => {
+  const f = fixture();
+  f.health('rate_limited');
+  f.rows.push(session('claude','two','chat:one'));
+  assert.equal(f.tick(), 'starting');
+  f.rows = [session('claude','new')];
+  ending(f, 'chat:one', 'long-ago', 0);
+  assert.equal(f.tick(), 'starting');
+});
+
+test('when every session was idle, Origin is woken once to prove the account', () => {
+  const f = fixture();
+  f.health('rate_limited');
+  f.rows = [{ presence: 'not_running' }, session('claude','two','chat:one')];
+  assert.equal(f.tick(), 'starting');
+  f.rows = [];
+  ending(f, 'chat:one', 'two', 0);
+  assert.equal(f.tick(), 'starting');
+  assert.equal(f.tick(), 'starting');
+  assert.equal(f.calls.filter(c => c.args.includes('enqueue') && c.args.includes('origin')).length, 1);
+  f.rows = [session('claude','awake')];
+  assert.equal(f.tick(), 'verified');
+  assert.equal(f.probes().length, 1);
+});
+
+test('an open restart is waited for, without another proof or a jump to the next account', () => {
+  const f = fixture(['a','b','x']);
+  f.health('rate_limited');
+  assert.equal(f.tick(), 'starting');
+  ask(f, [upgrade]);
+  f.t += 300000;
+  assert.equal(f.tick(), 'starting');
+  // Core closes its request when the old run is gone; the new one may still be starting.
+  ask(f, []);
+  f.rows = [{ ...session('claude','new'), presence: 'starting' }];
+  f.t += 10000;
+  assert.equal(f.tick(), 'starting');
+  f.rows = [session('claude','new')];
+  assert.equal(f.tick(), 'verified');
+  assert.equal(f.active(), 'b');
+  assert.equal(f.probes().length, 1);
+  assert.equal(f.calls.filter(c => c.args[0]?.endsWith('/restart.js')).length, 1);
+});
+
+test('nothing is touched while Core installs, not even by a suspended install', () => {
+  for (const suspended of [false, true]) {
+    const f = fixture();
+    f.health('rate_limited');
+    if (suspended) write(f.state, { wait: {}, suspended: true, stopped: true });
+    write(f.root + '/.zylos/upgrade/active.json', {});
+    assert.equal(f.tick(), 'core upgrading');
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('a single restart that starts before ours is waited for', () => {
+  const f = fixture(['a','b','x']);
+  f.health('rate_limited');
+  f.before = (_, args) => { if (args[0]?.endsWith('/restart.js')) { ask(f, [manual]); throw Error(); } };
+  assert.equal(f.tick(), 'apply failed, retrying');
+  f.before = null;
+  f.t += 100000;
+  assert.equal(f.tick(), 'core restarting');
+  ask(f, []);
+  assert.equal(f.tick(), 'starting');
+  assert.equal(json(f.state).pending.id, 'b');
+  assert.equal(json(f.state).pending.attempts, 1);
+});
+
+test('a rotated login is loaded after the restart that is already open', () => {
+  const f = fixture(['x','y']);
+  assert.equal(f.tick(), 'idle');
+  write(f.home + '/x/auth.json', { auth_mode: 'chatgpt', tokens: { account_id: 'other' } });
+  ask(f, [upgrade]);
+  assert.equal(f.tick(), 'reloading');
+  assert.equal(f.calls.some(c => c.args[0]?.endsWith('/restart.js')), false);
+  ask(f, []);
+  assert.equal(f.tick(), 'reloading');
+  assert.equal(f.calls.filter(c => c.args[0]?.endsWith('/restart.js')).length, 1);
+});
+
+test('no other account is proved while any restart is open', () => {
+  const f = fixture();
+  f.health('rate_limited');
+  ask(f, [upgrade]);
+  assert.equal(f.tick(), 'core restarting');
+  ask(f, [manual]);
+  assert.equal(f.tick(), 'core restarting');
+  assert.equal(f.probes().length, 0);
+  ask(f, []);
+  assert.equal(f.tick(), 'starting');
+});
+
+test('unreadable restart requests stop a switch, as they stop Core', () => {
+  const f = fixture();
+  f.health('rate_limited');
+  write(requests(f), '{broken');
+  assert.throws(() => f.tick());
+  assert.equal(f.probes().length, 0);
+});
+
+test('a refusal by Core between the check and the switch does not count against the account', () => {
+  const f = fixture(['a','b','x']);
+  f.health('rate_limited');
+  f.before = (bin, args) => { if (bin === 'zylos' && args[0] === 'runtime') { ask(f, [upgrade]); throw Error(); } };
+  assert.equal(f.tick(), 'apply failed, retrying');
+  f.before = null;
+  assert.equal(f.tick(), 'core restarting');
+  ask(f, []);
+  assert.equal(f.tick(), 'starting');
+  assert.equal(json(f.state).pending.id, 'b');
+  assert.equal(json(f.state).pending.attempts, 1);
+});
+
+for (const quota of [undefined, 100]) test('a refused Codex run cannot hold up the restart it is part of' + (quota ? ', quota used up' : ''), () => {
+  const f = fixture(['x','y']);
+  f.t += 5000;
+  f.ready('old', 'live');
+  f.roll('x', 'model-x', quota && limits(quota, f.t / 1000 + 3600));
+  fs.appendFileSync(f.home + '/x/sessions/2026/12/23/rollout-01-live.jsonl', JSON.stringify({ type: 'event_msg',
+    timestamp: new Date(f.t).toISOString(), payload: { type: 'task_complete', error: { codex_error_info: 'usage_limit_exceeded' } } }) + '\n');
+  f.before = (bin, _, opts) => { if (bin === 'codex' && opts.env.CODEX_HOME.endsWith('/x')) throw Error(); };
+  ask(f, [upgrade]);
+  assert.equal(f.tick(), 'core restarting');
+  assert.deepEqual(f.calls.filter(c => c.bin === 'tmux').map(c => c.args.at(-1)), ['=zylos-group-origin']);
+  assert.equal(f.calls.some(c => c.args[0] === 'runtime'), false);
+  ask(f, []);
+  f.rows = [session('codex', 'again')];
+  assert.equal(f.tick(), 'starting');
+  assert.deepEqual(json(f.state).pending.resume, ['origin']);
+  f.rows = [session('codex', 'new')];
+  assert.equal(f.tick(), 'verified');
+  assert.ok(f.calls.some(c => c.args.includes('--target-run') && c.args.includes('new')));
+});
+
+test('a suspended install closes the restart its stopped supervisor cannot', () => {
+  const f = fixture(['x','y']);
+  f.roll('x','gpt-reserve');
+  ask(f, [upgrade, manual]);
+  f.policy({ hold_profiles: ['y'] });
+  assert.equal(f.tick(), 'suspended');
+  assert.deepEqual(json(requests(f)), [manual]);
+  f.policy({ hold_profiles: [] });
+  assert.equal(f.tick(), 'starting');
 });
 
 test('sleeping Origin receives a wake and still requires running evidence', () => {

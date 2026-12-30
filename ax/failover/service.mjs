@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { atomic, installRoot, json, locked, windows } from './files.mjs';
 import * as claude from './claude/index.mjs';
 import * as codex from './codex/index.mjs';
@@ -72,6 +73,23 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     return rows.filter(r => r.presence !== 'not_running');
   };
 
+  // Core refuses runtime changes while it upgrades or a whole restart is still open,
+  // and refuses a whole restart while any restart is. Its supervisor clears the requests.
+  const requests = monitor + '/restart-requests.json';
+  const restarting = (reason = 'upgrade') => json(requests, []).filter(r => !reason || r.reason === reason).flatMap(r => r.runIds);
+  const installing = () => fs.existsSync(meta + '/upgrade/active.json');
+
+  // Since 1.3.0 a whole restart leaves idle groups stopped until their next message.
+  function parked(old) {
+    const file = root + '/comm-bridge/c4.db';
+    if (!fs.existsSync(file)) return [];
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return db.prepare("SELECT session_group AS name, run_id AS runId FROM run_endings WHERE reason='upgrade' AND continuation_pending=0")
+        .all().filter(r => old.includes(r.runId)).map(r => r.name);
+    } finally { db.close(); }
+  }
+
   const stop = group => run('tmux', ['kill-session', '-t', '=zylos-group-' + group.replaceAll(':', '=').replaceAll('.', '+')]);
   const enqueue = (group, content, ...target) => command(process.execPath, [skills + '/comm-bridge/scripts/c4-control.js', 'enqueue',
     '--group', group, '--content', content, '--no-ack-suffix', ...target]);
@@ -101,6 +119,12 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     }
   }
 
+  // A refused Codex turn never looks idle, so an open restart would wait for it forever.
+  function release(s, old, active, since) {
+    s.interrupted = { old, resume: s.interrupted?.resume ?? [] };
+    stopRefused(s, s.interrupted, active, since);
+  }
+
   function suspend(s) {
     s.suspended = true;
     write(file, s);
@@ -108,6 +132,8 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     for (const group of names(status())) {
       stop(group);
     }
+    // The supervisor is stopped and these runs are gone: nobody else would close them.
+    if (restarting().length) write(requests, json(requests).filter(r => r.reason !== 'upgrade'));
     s.stopped = true;
     write(file, s);
   }
@@ -117,8 +143,9 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     const active = doc.runtime_profiles[doc.active_profile];
     const attempts = s.pending?.id === id ? s.pending.attempts + 1 : 1;
     const pending = s.pending = { id, from: doc.active_profile, revision: revision(p), version: proof.version, attempts,
-      resume: s.pending?.resume ?? [],
+      resume: [...new Set([...(s.pending?.resume ?? []), ...(s.interrupted?.resume ?? [])])],
       old: rows.map(r => r.runId), groups: names(rows), since: now() };
+    delete s.interrupted;
     write(file, s);
     const extra = adapter.prepare(ctx, p, proof);
     // The preceding request already checked the actual account.
@@ -148,10 +175,23 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
   }
 
   function check(s, p, from, at) {
-    const { id, old, groups, since, applied } = s.pending;
+    const { id, old, since, applied } = s.pending;
     const rows = status().filter(r => !s.pending.skip.includes(r.sessionGroup ?? 'origin'));
     const ready = rows.filter(r => r.presence === 'running' && r.runId && !old.includes(r.runId) && r.runtime === p.runtime);
     if (['auth_failed','rate_limited'].includes(json(health(p.runtime), {}).health)) return null;
+    let { groups } = s.pending;
+    if (groups.some(group => !names(rows).includes(group))) {
+      const idle = parked(old);
+      groups = groups.filter(group => names(rows).includes(group) || !idle.includes(group));
+      if (!groups.length && !rows.length) {
+        // Every session was idle. Wake Origin once to see the account answer.
+        s.pending.groups = ['origin'];
+        s.pending.applied = now();
+        write(file, s);
+        enqueue('origin', 'Account changed. Resume pending work if any.');
+        return 'starting';
+      }
+    }
     if (ready.length && groups.every(group => names(ready).includes(group)) && ready.length === rows.length) {
       resumeStopped(s, s.pending, ready);
       locked(profiles, latest => {
@@ -174,6 +214,13 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
       return 'verified';
     }
     stopRefused(s, s.pending, from, at); // the handoff itself can be the first refused turn
+    // Another attempt would be refused while the restart is still open. New runs
+    // get their time to start once it closes.
+    if (restarting().length) {
+      s.pending.applied = now();
+      write(file, s);
+      return 'starting';
+    }
     return now() - applied < 90000 ? 'starting' : null;
   }
 
@@ -197,6 +244,11 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     }
     const previous = s.accounts[id];
     if (key === previous) return false;
+    const open = live && previous ? restarting(null) : [];
+    if (open.length) {
+      release(s, open, p, since);
+      return true; // Core would refuse another restart now
+    }
     if (previous) {
       delete s.wait[id];
       delete s.quota[id];
@@ -246,6 +298,7 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
   function step() {
     const doc = json(profiles, {}), policy = doc.runtime_failover;
     if (!policy?.chain?.length || policy.enabled === false) return 'disabled';
+    if (installing()) return 'core upgrading';
     fs.mkdirSync(shadow, { recursive: true, mode: 0o700 });
     const s = json(file, { wait: {} }), t = now();
     s.accounts ??= {};
@@ -348,8 +401,9 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     if ((usage.reserve || s.suspended) && (!s.stopped || status().length)) suspend(s);
     if (!retry && !s.suspended && !leave && (!index || policy.auto_recover === false ||
         t - at < (policy.min_dwell_sec ?? 0) * 1000)) {
-      if (s.stuck) {
+      if (s.stuck || s.interrupted) {
         delete s.stuck;
+        delete s.interrupted;
         write(file, s);
       }
       return 'idle';
@@ -366,6 +420,11 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
     // A held backup leaves only the accounts before it open.
     const barred = key => Object.entries(s.held ?? {}).some(([other, { left }]) => other !== key && chain.includes(other) &&
       !blocked(policy, other) && all[other].runtime === all[key]?.runtime && (left || chain.indexOf(other) < chain.indexOf(key)));
+    const old = s.suspended ? [] : restarting(null);
+    if (old.length) {
+      release(s, old, active, since);
+      return 'core restarting';
+    }
     for (const key of new Set(choices)) {
       if (barred(key)) continue;
       if (!chain.includes(key) || blocked(policy, key) || (key === id && !s.suspended && !retry)) continue;
@@ -398,7 +457,12 @@ export function service({ home = process.env.HOME, now = Date.now, execute = exe
       try {
         apply(s, key, p, proof, doc, since);
         return 'starting';
-      } catch { write(file, s); return 'apply failed, retrying'; }
+      } catch {
+        // Core started an upgrade or a restart in between: no fault of the account.
+        if (installing() || restarting(null).length) Object.assign(s.pending, { attempts: 0, applied: undefined });
+        write(file, s);
+        return 'apply failed, retrying';
+      }
     }
     const down = hard || s.suspended;
     if (down ? s.stuck?.id !== id : s.stuck) {

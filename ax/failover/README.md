@@ -1,4 +1,4 @@
-# Account failover for stock Zylos 1.2.1
+# Account failover for stock Zylos 1.3.3
 
 Run one daemon per installation with Node 22.21+ and the installed Zylos, PM2,
 tmux, Claude Code and Codex CLIs. No extra npm packages are needed.
@@ -81,7 +81,7 @@ Run one daemon per install and retire the old overload watcher at cutover.
   entry. An ineligible active tier also triggers departure. Hard failures and
   high usage take priority over recovery dwell. Rotation and publication use
   the same PID hard-link lock. No lock spans a proof or restart.
-- Core 1.2.1 confirms a rejected login only from wording that current Claude
+- Core confirms a rejected login only from wording that current Claude
   Code no longer prints, and Codex reports a refused turn through no hook at
   all. The daemon reads Claude's raw hook event and Codex's transcript itself,
   then proves the same account once. Only a failed proof counts as a hard
@@ -134,12 +134,24 @@ Run one daemon per install and retire the old overload watcher at cutover.
   script. An uncertain restart gets 90 seconds for observation. Two failures
   temporarily skip that tier. A detected reserve model stops the monitor and
   dispatcher and ends managed tmux sessions until a tier passes proof.
+- Core refuses `zylos runtime` while it upgrades (`.zylos/upgrade/active.json`)
+  or while a whole restart is open (an `upgrade` row in
+  `activity-monitor/restart-requests.json`), and refuses a whole restart while a
+  single one is open. The daemon then waits, without a
+  switch and without counting an attempt. During a restart it still stops Codex
+  runs that were refused: they never look idle, and the restart would wait for
+  them forever. A suspended install removes the restart rows itself, because
+  its supervisor is stopped.
+- Since 1.3.0 a whole restart leaves idle groups stopped until their next message
+  and records that in `run_endings` (`continuation_pending=0`). Such a group does
+  not hold up a switch. If every group was idle, Origin is woken once so that a
+  session still proves the account.
 - Live usage must match the group's current run and session IDs. Claude
   reports both on its status line. Codex links them to a transcript via
   SessionStart in current or rotated event logs. Only proof requests search
   the three newest dated directories by thread ID. Rollout tails are limited
   to 512 KiB per file. Reserve detection is polling-based. No
-  guarantee is possible before the CLI records the model. Stock v1.2.1
+  guarantee is possible before the CLI records the model. Stock Core
   builds its own transient `env -i` launch arguments from runtime variables
   (`cli/lib/runtime/session-command.js`). Keep the Unix account isolated.
   The daemon never logs subprocess output or writes credentials to its journal.

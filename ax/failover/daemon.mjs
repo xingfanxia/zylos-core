@@ -9,7 +9,7 @@ for (;;) {
   try { outcome = tick(); } catch { outcome = 'unavailable, retrying'; }
   if (previous !== outcome) console.log('account failover', outcome);
   previous = outcome;
-  if (Date.now() >= nextResume && !['starting', 'suspended', 'reloading'].includes(outcome)) {
+  if (Date.now() >= nextResume && !['starting', 'suspended', 'reloading', 'core upgrading', 'core restarting'].includes(outcome)) {
     nextResume = Date.now() + 30000;
     try {
       const count = resume();
