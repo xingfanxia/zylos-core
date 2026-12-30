@@ -247,6 +247,28 @@ test('only actual component media gets written through the target helper, mode 0
   q.close();
 });
 
+test('files of a rich-text post are named by their path in the target install', async t => {
+  const { makeQueue, setup, installs } = fixture(t);
+  const rows = setup(installs.sean);
+  const q = makeQueue({ handleMessage: async ({ message: { chat_id, message_id } }, submit, dir) => {
+    const files = ['feishu-1-1-ab-plan.pdf', 'feishu-1-2-ab-image.png'].map(name => path.join(dir, name));
+    for (const file of files) fs.writeFileSync(file, path.basename(file));
+    submit('feishu', endpoint(chat_id, message_id), 'look\n[file: plan.pdf, saved: ' + files[0] + ']\n[image: saved: ' + files[1] +
+      ']\n[file download failed: big.zip] ---- file: ' + files[0], null, null, files);
+  } });
+  q.enqueue(event('om_1'));
+  await q.pump();
+  const [body, ...suffixes] = rows()[0].content.split(' ---- file: ');
+  const saved = [...body.matchAll(/saved: ([^\]]+)\]/g)].map(m => m[1]);
+  assert.deepEqual(saved, suffixes);
+  assert.equal(saved.length, 2);
+  for (const file of saved) {
+    assert.equal(path.dirname(file), path.join(installs.sean.root, 'components/feishu/media/inbox'));
+    assert.ok(path.basename(file).endsWith(fs.readFileSync(file, 'utf8')));
+  }
+  q.close();
+});
+
 test('target lock serializes concurrent receipt checks', async t => {
   const { setup, installs } = fixture(t);
   const rows = setup(installs.admin);

@@ -1,84 +1,109 @@
 --- a/src/index.js
 +++ b/src/index.js
-@@ -9,4 +9,5 @@
-
+@@ -10,4 +10,5 @@
+ import { Worker } from 'node:worker_threads';
  import './lib/load-env.js';
 +import { AsyncLocalStorage } from 'node:async_hooks';
  import express from 'express';
  import crypto from 'crypto';
-@@ -75,4 +76,5 @@
+@@ -77,4 +78,5 @@ const processedMessages = new Map();
 
  function isDuplicate(messageId) {
 +  if (delivery.getStore()) return false; // gateway owns durable deduplication
    if (!messageId) return false;
    if (processedMessages.has(messageId)) {
-@@ -749,4 +751,6 @@
+@@ -752,4 +754,6 @@ function getGroupName(chatId) {
   */
  function sendToC4(source, endpoint, content, onReject, onSuccess = null) {
 +  const job = delivery.getStore();
 +  if (job) return job.submit(source, endpoint, content, onReject, onSuccess, job.files);
    sendToC4Core(source, endpoint, content, onReject, onSuccess,
      { env: { ...process.env, FEISHU_INTERNAL_SECRET: INTERNAL_SECRET } });
-@@ -959,4 +963,6 @@
+@@ -964,4 +968,6 @@ When uncertain, prefer NOT to reply. Reply with exactly [SKIP] to stay silent.
 
    if (mediaPath) {
 +    const job = delivery.getStore();
 +    if (job) job.files ??= [mediaPath];
      message += ` ---- file: ${escapeXml(mediaPath)}`;
    }
-@@ -1144,4 +1150,5 @@
+@@ -1053,13 +1059,14 @@ function appendPostMetadata(text, attachments, messageId) {
+ }
+
+-function downloadPostAttachments(messageId, items, mode) {
++async function downloadPostAttachments(messageId, items, mode) {
++  const job = delivery.getStore();
+   const timestamp = new Date().getTime();
+   // Different messages can begin downloading in the same millisecond.
+   const messageSuffix = crypto.createHash('sha256').update(messageId).digest('hex').slice(0, 16);
+-  return processPostAttachments({
++  const result = await processPostAttachments({
+     messageId,
+     items,
+     mode,
+-    buildPath: (fileName, index) => buildSafeDownloadPath(MEDIA_DIR, `feishu-${timestamp}-${index}-${messageSuffix}`, fileName),
++    buildPath: (fileName, index) => buildSafeDownloadPath(job?.dir ?? MEDIA_DIR, `feishu-${timestamp}-${index}-${messageSuffix}`, fileName),
+     download: (id, item, localPath) => item.type === 'image'
+       ? downloadImage(id, item.key, localPath)
+@@ -1067,4 +1074,6 @@ function downloadPostAttachments(messageId, items, mode) {
+     onFailure: (item, reason) => console.error(`[feishu] Post ${item.type} download failed:`, reason),
+   });
++  if (job) job.files = result.paths;
++  return result;
+ }
+
+@@ -1187,4 +1196,5 @@ async function sendThreadAwareMessage(chatId, text, { chatType, rootId, parentId
   */
  async function handleMessage(data) {
 +  const mediaDir = delivery.getStore()?.dir ?? MEDIA_DIR;
    const message = data.message;
    const sender = data.sender;
-@@ -1259,5 +1266,5 @@
+@@ -1311,5 +1321,5 @@ async function handleMessage(data) {
        for (const imgKey of imageKeys) {
          const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
 -        const localPath = path.join(MEDIA_DIR, `feishu-${timestamp}-${imgKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8)}.png`);
 +        const localPath = path.join(mediaDir, `feishu-${timestamp}-${imgKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8)}.png`);
          const result = await downloadImage(messageId, imgKey, localPath);
          if (result.success) {
-@@ -1266,4 +1273,5 @@
+@@ -1318,4 +1328,5 @@ async function handleMessage(data) {
        }
        if (mediaPaths.length > 0) {
 +        if (delivery.getStore()) delivery.getStore().files = mediaPaths;
          const mediaLabel = mediaPaths.length === 1 ? '[image]' : `[${mediaPaths.length} images]`;
          const msg = formatMessage('p2p', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, [], mediaPaths[0], { quotedContent, threadContext, threadRootId });
-@@ -1280,5 +1288,5 @@
+@@ -1332,5 +1343,5 @@ async function handleMessage(data) {
        let localPath = null;
        try {
 -        localPath = buildSafeDownloadPath(MEDIA_DIR, `feishu-${timestamp}`, fileName);
 +        localPath = buildSafeDownloadPath(mediaDir, `feishu-${timestamp}`, fileName);
        } catch (err) {
          console.warn(`[feishu] Blocked unsafe file path: ${err.message}`);
-@@ -1404,5 +1412,5 @@
+@@ -1470,5 +1481,5 @@ async function handleMessage(data) {
        for (const imgKey of imageKeys) {
          const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
 -        const localPath = path.join(MEDIA_DIR, `feishu-group-${timestamp}-${imgKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8)}.png`);
 +        const localPath = path.join(mediaDir, `feishu-group-${timestamp}-${imgKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8)}.png`);
          const result = await downloadImage(messageId, imgKey, localPath);
          if (result.success) {
-@@ -1411,4 +1419,5 @@
+@@ -1477,4 +1488,5 @@ async function handleMessage(data) {
        }
        if (mediaPaths.length > 0) {
 +        if (delivery.getStore()) delivery.getStore().files = mediaPaths;
          const mediaLabel = mediaPaths.length === 1 ? '[image]' : `[${mediaPaths.length} images]`;
          const msg = formatMessage('group', senderName, `${mediaLabel}${cleanText ? ' ' + cleanText : ''}`, contextMessages, mediaPaths[0], { quotedContent, threadContext, threadRootId, groupName: getGroupName(chatId) });
-@@ -1432,5 +1441,5 @@
+@@ -1498,5 +1510,5 @@ async function handleMessage(data) {
        let localPath = null;
        try {
 -        localPath = buildSafeDownloadPath(MEDIA_DIR, `feishu-group-${timestamp}`, fileName);
 +        localPath = buildSafeDownloadPath(mediaDir, `feishu-group-${timestamp}`, fileName);
        } catch (err) {
          console.warn(`[feishu] Blocked unsafe file path: ${err.message}`);
-@@ -1476,4 +1485,5 @@
+@@ -1542,4 +1554,5 @@ function startWebSocket(creds) {
      eventDispatcher: new Lark.EventDispatcher({ logger: createRedactingLogger() }).register({
        'im.message.receive_v1': async (data) => {
 +        if (enqueue) return enqueue(data);
          try {
            await handleMessage(data);
-@@ -1672,4 +1682,16 @@
+@@ -1748,4 +1761,16 @@ if (!creds.app_id || !creds.app_secret) {
  }
 
 +// Optional durable WebSocket ingress. Let persistence errors reach the SDK.

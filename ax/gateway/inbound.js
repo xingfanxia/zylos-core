@@ -122,7 +122,9 @@ export function inbox({ state, installs, chats, handleMessage, sessionGroupFromE
           const name = id + '-' + index + '-' + path.basename(file).slice(-150);
           await deliver(install, { media: { name, size: bytes.length } }, bytes)
             .catch(error => { throw Object.assign(error, { offline: true }); });
-          content += ' ---- file: ' + path.join(install.root, 'components/feishu/media/inbox', name);
+          const saved = path.join(install.root, 'components/feishu/media/inbox', name);
+          // Rich-text posts also name each saved file in the message itself.
+          content = content.replaceAll(file, saved) + ' ---- file: ' + saved;
         }
       }
       return { endpoint, group, content };

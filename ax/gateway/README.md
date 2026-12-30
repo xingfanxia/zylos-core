@@ -1,6 +1,6 @@
 # PPM Feishu gateway
 
-Run **one** copy of Feishu ax/v0.5.0 (tested against 2b798eb) in WebSocket
+Run **one** copy of Feishu ax/v0.5.2 in WebSocket
 mode as the trusted operator. Apply `patches/feishu.patch` to that component
 with `git apply`. Core stays stock. The component still controls DM/group
 access, mentions, history, typing, downloads and outbound recording. Its
