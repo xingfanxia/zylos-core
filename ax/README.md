@@ -10,6 +10,11 @@ node ~/zylos/ax/install.mjs            # put our settings back if needed
 
 To move the branch to a new release: `git switch -c ax/v<new> v<new>`, then
 cherry-pick the commits of the previous branch. One commit is one feature.
+Read the release notes for changes to restarts, `zylos runtime`, `run_endings`,
+launch environments and defaults: `failover/` and `install.mjs` depend on them.
+
+Claude Code no longer updates itself inside sessions (Core 1.3.3 sets
+`DISABLE_AUTOUPDATER=1`). Each Unix user needs `claude update` from a timer.
 
 | Part | Why it exists | Can go when |
 |---|---|---|

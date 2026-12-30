@@ -27,7 +27,7 @@ test('install keeps existing settings, adds ours, and a second run changes nothi
   assert.equal(settings.hooks.PermissionRequest.length, 2);
   assert.equal(fs.statSync(path.join(root, '.claude/settings.json')).mode & 0o777, 0o600);
   const config = JSON.parse(fs.readFileSync(path.join(root, '.zylos/config.json')));
-  assert.deepEqual(config, { runtime: 'claude', session_mode: 'multi', auto_approve_permission: false });
+  assert.deepEqual(config, { memory_dream_hour: 2, runtime: 'claude', session_mode: 'multi', auto_approve_permission: false });
   assert.match(fs.readFileSync(path.join(root, 'memory/ZYLOS.md'), 'utf8'), /## Style\n\nShort\.\n\n## Coordinator and workers/);
   assert.deepEqual(install({ root, home, log() {} }), []);
 });

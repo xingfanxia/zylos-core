@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Apply our settings to a stock Zylos 1.2.x install. Safe to run again, and
+// Apply our settings to a stock Zylos 1.3.x install. Safe to run again, and
 // meant to be run after every `zylos upgrade --self`.
 //   node install.mjs [--dry-run]
 import { execFileSync } from 'node:child_process';
@@ -24,7 +24,9 @@ export function applySettings(settings, { hookFile }) {
 }
 
 // Core's own hook would press Enter on a prompt; ours refuses it instead.
-export const applyConfig = config => ({ ...config, auto_approve_permission: false });
+// Core moved nightly dreaming from 02:00 to 08:00 in 1.3.2. Our memory backups run
+// after 02:00 and would miss a day, so keep the old hour unless one is set.
+export const applyConfig = config => ({ memory_dream_hour: 2, ...config, auto_approve_permission: false });
 
 // Replace the section if it is there, up to the next heading of its level.
 export function applyRule(text, rule) {
