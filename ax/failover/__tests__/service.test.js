@@ -10,6 +10,7 @@ import { install } from '../install.mjs';
 import { json, locked } from '../files.mjs';
 import { validateRestartRequests } from '../../../skills/activity-monitor/scripts/restart-request-store.js';
 import { buildCleanEnv, loadRuntimeEnvManifest } from '../../../cli/lib/runtime/tmux-env.js';
+import { tempHome } from '../../test/temp-home.mjs';
 
 const source = path.resolve(import.meta.dirname, '../../..');
 const write = (file, data) => {
@@ -21,7 +22,7 @@ const session = (runtime, runId = 'old', sessionGroup = null) => ({ runtime, run
 const limits = (used, resets_at) => ({ primary: { used_percent: used, resets_at } });
 
 function fixture(chain = ['a','b']) {
-  const home = fs.mkdtempSync(process.env.HOME + '/fake-'), root = home + '/zylos';
+  const home = tempHome('fake'), root = home + '/zylos';
   const meta = root + '/.zylos', monitor = root + '/activity-monitor';
   const file = meta + '/runtime-profiles.json', state = meta + '/ax-failover.json';
   const all = { a: { runtime: 'claude', claude_settings_file: '~/a.json' },

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { tempHome } from '../../test/temp-home.mjs';
 
 const base = path.resolve(import.meta.dirname, '..');
 const run = (env, args, input) => execFileSync(process.execPath, args, { env, encoding: 'utf8', input });
@@ -12,7 +13,7 @@ function write(file, text, mode = 0o600) {
 }
 
 function agent(name, custom = true) {
-  const home = fs.mkdtempSync(process.env.HOME + '/' + name + '-');
+  const home = tempHome(name);
   const root = custom ? home + '/runtime/instance' : home + '/zylos', bin = home + '/.local/bin';
   const ecosystem = root + '/pm2/ecosystem.config.cjs', native = home + '/native.mjs';
   const env = { HOME: home, ZYLOS_DIR: root, PM2_HOME: home + '/isolated-pm2', ZYLOS_SANDBOX_GATEWAY: '1',

@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { service } from '../service.mjs';
 import { install } from '../install.mjs';
+import { tempHome } from '../../test/temp-home.mjs';
 
 function fixture(t, single = false) {
-  const home = fs.mkdtempSync(process.env.HOME + '/overload-'), root = home + '/zylos';
+  const home = tempHome('overload'), root = home + '/zylos';
   const name = single ? 'origin' : 'slack:cl';
   const dir = root + '/activity-monitor/session-groups/' + name, file = dir + '/rollout.jsonl';
   for (const path of [dir, root + '/comm-bridge', root + '/pm2']) fs.mkdirSync(path, { recursive: true });
